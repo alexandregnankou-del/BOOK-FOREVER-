@@ -11,6 +11,7 @@ import { meRoutes } from './routes/me.mjs';
 import { adminRoutes } from './routes/admin.mjs';
 import { contestRoutes } from './routes/contest.mjs';
 import { paymentRoutes } from './routes/payments.mjs';
+import { adminRoyalties } from './routes/author.mjs';
 
 const app = express();
 app.disable('x-powered-by');
@@ -65,6 +66,7 @@ app.use('/api/me', meRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/contest', contestRoutes);
 app.use('/api/payments', paymentRoutes);
+app.use('/api/admin', adminRoyalties);
 
 app.get('/api', (req, res) => res.json({ name: 'BOOK FOREVER API', version: APP_VERSION, release: APP_RELEASE }));
 

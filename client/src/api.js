@@ -86,6 +86,7 @@ export const api = {
   useCredit: (body) => request('/api/me/credits/use', { method: 'POST', body }),
   referral: () => request('/api/me/referral'),
   authorStatus: () => request('/api/me/author'),
+  royalties: () => request('/api/me/royalties'),
   applyAuthor: (body) => request('/api/me/author', { method: 'POST', body }),
   drafts: () => request('/api/me/drafts'),
   createDraft: (body) => request('/api/me/drafts', { method: 'POST', body }),

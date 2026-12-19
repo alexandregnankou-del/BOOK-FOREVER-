@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api } from '../api.js';
+import { api, formatXof } from '../api.js';
 import { useSession } from '../session.jsx';
 
 export default function Ecrire() {
@@ -13,6 +13,7 @@ export default function Ecrire() {
   const [form, setForm] = useState({ title: '', tagline: '', synopsis: '' });
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [gains, setGains] = useState(null);
 
   useEffect(() => {
     if (!user) return;
@@ -20,7 +21,10 @@ export default function Ecrire() {
       .authorStatus()
       .then((data) => {
         setAuthor(data);
-        if (data.canWrite) return api.drafts().then((res) => setDrafts(res.books));
+        if (data.canWrite) {
+          api.royalties().then(setGains).catch(() => {});
+          return api.drafts().then((res) => setDrafts(res.books));
+        }
         return null;
       })
       .catch(() => {});
@@ -123,6 +127,56 @@ export default function Ecrire() {
         </div>
 
         {notice && <p className="ok" style={{ marginBottom: 16 }}>{notice}</p>}
+
+        {gains && gains.isAuthor && (
+          <section className="panel" style={{ marginBottom: 24 }}>
+            <span className="eyebrow">Mes ventes</span>
+            <h2>Ce que vos romans vous rapportent</h2>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Vous recevez <strong>{gains.sharePercent} %</strong> de chaque chapitre vendu.
+            </p>
+            <div className="stat-row">
+              <div className="stat">
+                <span>Ventes</span>
+                <strong>{gains.totals.sales}</strong>
+              </div>
+              <div className="stat">
+                <span>Encaissé brut</span>
+                <strong>{formatXof(gains.totals.gross)}</strong>
+              </div>
+              <div className="stat">
+                <span>Votre part due</span>
+                <strong>{formatXof(gains.totals.due)}</strong>
+              </div>
+              <div className="stat">
+                <span>Déjà versé</span>
+                <strong>{formatXof(gains.totals.paid)}</strong>
+              </div>
+            </div>
+            {gains.books?.length > 0 && (
+              <table className="table" style={{ marginTop: 18 }}>
+                <thead>
+                  <tr>
+                    <th>Roman</th>
+                    <th>Ventes</th>
+                    <th>Brut</th>
+                    <th>Votre part due</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {gains.books.map((b) => (
+                    <tr key={b.id}>
+                      <td>{b.title}</td>
+                      <td>{b.sales}</td>
+                      <td>{formatXof(b.gross)}</td>
+                      <td>{formatXof(b.due)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        )}
 
         <div className="about-grid">
           <div className="panel">

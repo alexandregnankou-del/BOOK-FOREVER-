@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { db, getSettings, generateReceiptForOrder } from '../db.mjs';
+import { db, getSettings, generateReceiptForOrder, crediterAuteur } from '../db.mjs';
 import config from '../config.mjs';
 
 export const paymentRoutes = express.Router();
@@ -223,6 +223,7 @@ function marquerPayee(order, provider, verificationStatus) {
   if (info.changes === 0) return false;
 
   generateReceiptForOrder(order.id);
+  crediterAuteur(order.id);
 
   if (order.note && order.note.includes('Intégrale')) {
     const chapitres = db

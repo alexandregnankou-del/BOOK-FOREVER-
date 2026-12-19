@@ -248,6 +248,41 @@ CREATE INDEX IF NOT EXISTS idx_versions_chapter ON chapter_versions(chapter_id, 
 CREATE INDEX IF NOT EXISTS idx_audit_objet ON admin_audit_log(object, object_id);
 CREATE INDEX IF NOT EXISTS idx_audit_date ON admin_audit_log(created_at DESC);
 
+/* ---------- v56 : plateforme multi-auteurs ----------
+   authors          : identite d'auteur, rattachee a un compte unique.
+   author_earnings  : registre des parts dues, une ligne par commande payee.
+   author_payouts   : versements effectues a l'auteur.
+   La part est figee au moment de l'encaissement : changer le taux plus tard
+   ne reecrit pas les ventes deja realisees.
+--------------------------------------------------------------------------- */
+CREATE TABLE IF NOT EXISTS author_earnings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  amount_xof INTEGER NOT NULL,
+  share_percent INTEGER NOT NULL,
+  author_amount INTEGER NOT NULL,
+  platform_amount INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'due' CHECK (status IN ('due','paid','cancelled')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  paid_at TEXT,
+  payout_ref TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS author_payouts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount_xof INTEGER NOT NULL,
+  method TEXT NOT NULL DEFAULT '',
+  reference TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_author_earnings_user ON author_earnings(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_author_payouts_user ON author_payouts(user_id);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
@@ -390,6 +425,8 @@ addColumn('orders', 'expires_at', 'TEXT');
 addColumn('orders', 'verification_status', "TEXT NOT NULL DEFAULT 'manual'");
 /* v53 : archivage d'un chapitre (on dépublie au lieu de supprimer) */
 addColumn('chapters', 'archived_at', 'TEXT');
+addColumn('books', 'author_id', 'INTEGER');
+addColumn('users', 'author_share', 'INTEGER');
 addColumn('chapters', 'archived_reason', "TEXT NOT NULL DEFAULT ''");
 /* v55 : DRAFT / REVIEW / PUBLISHED / ARCHIVED, sans toucher au CHECK existant. */
 addColumn('chapters', 'editorial_status', "TEXT NOT NULL DEFAULT 'draft'");
@@ -475,6 +512,7 @@ export const DEFAULT_SETTINGS = {
   vipDays: '30',
   bookFullPrice: '1500',
   accessDays: '30',
+  authorShare: '60',
   referralTarget: '3',
   referralReward: '1',
   /* Mise en avant éditoriale : un chapitre choisi s'affiche en haut de l'accueil. */
@@ -970,4 +1008,52 @@ export function saveLead({ phone, source = 'chapter1_gate', bookSlug = '', ip = 
 
 export function listLeads(limit = 200) {
   return db.prepare('SELECT * FROM leads ORDER BY created_at DESC LIMIT ?').all(limit);
+}
+
+
+/* ---------- v56 : part de l'auteur sur une commande payee ----------
+   Idempotent : la contrainte UNIQUE(order_id) empeche tout double credit,
+   meme si le paiement est notifie deux fois.
+------------------------------------------------------------------------- */
+export function crediterAuteur(orderId) {
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  if (!order || order.status !== 'paid') return null;
+
+  const book = db.prepare('SELECT id, owner_id, author_id FROM books WHERE id = ?').get(order.book_id);
+  if (!book) return null;
+
+  /* Le roman appartient soit à un compte (owner_id, atelier d'écriture),
+     soit à une fiche auteur (author_id, v56). On ne crédite qu'un auteur
+     réellement approuvé. */
+  let userId = book.owner_id || null;
+  if (!userId && book.author_id) {
+    const fiche = db.prepare('SELECT user_id FROM authors WHERE id = ?').get(book.author_id);
+    userId = fiche ? fiche.user_id : null;
+  }
+  if (!userId) return null;
+
+  const auteur = db.prepare('SELECT id, author_status, author_share FROM users WHERE id = ?').get(userId);
+  if (!auteur || auteur.author_status !== 'approved') return null;
+
+  const reglages = typeof getSettings === 'function' ? getSettings() : {};
+  const partDefaut = Number(reglages.authorShare) || 60;
+  const part = Number.isFinite(Number(auteur.author_share)) && auteur.author_share !== null
+    ? Number(auteur.author_share)
+    : partDefaut;
+
+  const brut = Number(order.amount_xof) || 0;
+  const partAuteur = Math.round((brut * part) / 100);
+
+  const deja = db.prepare('SELECT id FROM author_earnings WHERE order_id = ?').get(order.id);
+  if (deja) return deja.id;
+
+  const info = db
+    .prepare(
+      `INSERT OR IGNORE INTO author_earnings
+         (user_id, order_id, book_id, amount_xof, share_percent, author_amount, platform_amount)
+       VALUES (?,?,?,?,?,?,?)`,
+    )
+    .run(userId, order.id, book.id, brut, part, partAuteur, brut - partAuteur);
+
+  return info.changes ? Number(info.lastInsertRowid) : null;
 }

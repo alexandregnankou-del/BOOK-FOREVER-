@@ -10,6 +10,7 @@ import {
   grantCredits,
   shareStats,
   generateReceiptForOrder,
+  crediterAuteur,
   listAdminClaims,
   listContestEntries,
   contestStats,
@@ -697,6 +698,8 @@ adminRoutes.post('/orders/:id/validate', (req, res) => {
 
   // Phase 6 : Génération automatique du reçu électronique certifié
   const receipt = generateReceiptForOrder(row.id);
+  /* v56 : la vente crédite la part de l'auteur, une seule fois. */
+  crediterAuteur(row.id);
 
   // Si c'est une commande d'intégrale de roman, débloquer tous les chapitres du livre
   if (row.note && row.note.includes('Intégrale')) {

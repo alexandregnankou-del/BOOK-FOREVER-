@@ -3537,3 +3537,31 @@ main > .page { padding-top: 8px; padding-bottom: 32px; }
     transition: none;
   }
 }
+
+/* v56 — bloc « Mes ventes » de l'atelier d'écriture */
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.stat-row .stat {
+  background: var(--paper-2);
+  border: 1px solid rgba(20, 17, 14, 0.08);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.stat-row .stat span {
+  display: block;
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6b6255;
+}
+.stat-row .stat strong {
+  display: block;
+  margin-top: 6px;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--ink);
+}

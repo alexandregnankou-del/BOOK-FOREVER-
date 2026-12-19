@@ -389,6 +389,48 @@ meRoutes.delete('/bookmarks/:id', (req, res) => {
   res.json({ ok: true, removed: true });
 });
 
+/* ---------- v56 : mes ventes et ma part ---------- */
+
+meRoutes.get('/royalties', requireAuth, (req, res) => {
+  const user = db.prepare('SELECT author_status, author_share FROM users WHERE id = ?').get(req.user.id);
+  const reglages = getSettings();
+  const partDefaut = Number(reglages.authorShare) || 60;
+  const part = Number.isFinite(Number(user?.author_share)) && user?.author_share !== null
+    ? Number(user.author_share)
+    : partDefaut;
+
+  const totaux = db
+    .prepare(
+      `SELECT COALESCE(SUM(CASE WHEN status = 'due' THEN author_amount END),0) AS due,
+              COALESCE(SUM(CASE WHEN status = 'paid' THEN author_amount END),0) AS paid,
+              COALESCE(SUM(amount_xof),0) AS gross,
+              COUNT(*) AS sales
+         FROM author_earnings WHERE user_id = ?`,
+    )
+    .get(req.user.id);
+
+  const parRoman = db
+    .prepare(
+      `SELECT b.id, b.title, b.slug,
+              COUNT(e.id) AS sales,
+              COALESCE(SUM(e.amount_xof),0) AS gross,
+              COALESCE(SUM(CASE WHEN e.status = 'due' THEN e.author_amount END),0) AS due,
+              COALESCE(SUM(CASE WHEN e.status = 'paid' THEN e.author_amount END),0) AS paid
+         FROM author_earnings e JOIN books b ON b.id = e.book_id
+        WHERE e.user_id = ?
+        GROUP BY b.id
+        ORDER BY gross DESC`,
+    )
+    .all(req.user.id);
+
+  res.json({
+    isAuthor: user?.author_status === 'approved',
+    sharePercent: part,
+    totals: { due: totaux.due, paid: totaux.paid, gross: totaux.gross, sales: totaux.sales },
+    books: parRoman,
+  });
+});
+
 /* ---------- Favoris (v7) ---------- */
 meRoutes.get('/favorites', (req, res) => {
   const rows = db

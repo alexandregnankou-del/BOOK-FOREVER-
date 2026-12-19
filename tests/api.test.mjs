@@ -1052,3 +1052,152 @@ test('v55 — un achat de chapitre est définitif', async () => {
   const acces = await c('/api/books/amour-perdu/chapters/13');
   assert.equal(acces.json.locked, false);
 });
+
+/* ---------------------------------------------------------------------------
+   v56 — Plateforme multi-auteurs : candidature, partage des recettes,
+   versement. La candidature et l'atelier existaient déjà ; ce qui est testé
+   ici, c'est le registre des parts et les versements.
+--------------------------------------------------------------------------- */
+
+let idAuteurV56 = null;
+
+test('v56 — une candidature d auteur reste bloquée tant qu elle n est pas acceptée', async () => {
+  const avant = await reader('/api/me/author');
+  assert.equal(avant.status, 200);
+  assert.notEqual(avant.json.status, 'approved');
+
+  const tropTot = await reader('/api/me/drafts', {
+    method: 'POST',
+    body: { title: 'Essai prématuré', synopsis: 'Un projet encore trop tôt pour être publié.' },
+  });
+  assert.equal(tropTot.status, 403, 'atelier fermé avant acceptation');
+
+  const demande = await reader('/api/me/author', {
+    method: 'POST',
+    body: {
+      penName: 'Awa K.',
+      bio: 'J’écris des histoires de lagune depuis dix ans, entre Abidjan et Grand-Bassam.',
+      declaration: true,
+    },
+  });
+  assert.equal(demande.status, 200);
+
+  const apres = await reader('/api/me/author');
+  assert.equal(apres.json.status, 'pending');
+  assert.equal(apres.json.canWrite, false, 'une demande en attente n ouvre pas l atelier');
+});
+
+test('v56 — la console accepte l auteur, l atelier s ouvre', async () => {
+  const liste = await admin('/api/admin/authors');
+  const cible = liste.json.authors.find((a) => a.pen_name === 'Awa K.');
+  assert.ok(cible, 'la demande apparaît dans la console');
+  idAuteurV56 = cible.id;
+
+  const validation = await admin(`/api/admin/authors/${idAuteurV56}/approve`, { method: 'POST' });
+  assert.equal(validation.status, 200);
+
+  const etat = await reader('/api/me/author');
+  assert.equal(etat.json.status, 'approved');
+  assert.equal(etat.json.canWrite, true);
+
+  const brouillon = await reader('/api/me/drafts', {
+    method: 'POST',
+    body: {
+      title: 'Le Chant des Lagunes',
+      tagline: 'Une famille, une lagune, un secret.',
+      synopsis: 'Trois frères se disputent un héritage au bord de la lagune, entre Abidjan et Grand-Bassam.',
+    },
+  });
+  assert.equal(brouillon.status, 201);
+
+  const publicCatalogue = await anon('/api/books');
+  assert.ok(
+    !publicCatalogue.json.books.some((b) => b.title === 'Le Chant des Lagunes'),
+    'un brouillon d auteur reste invisible du public',
+  );
+});
+
+test('v56 — une vente encaissée crédite la part de l auteur', async () => {
+  const livres = await anon('/api/books');
+  const roman = livres.json.books.find((b) => b.slug === 'amour-perdu');
+  const adminLivres = await admin('/api/admin/books');
+  const romanAdmin = adminLivres.json.books.find((b) => b.slug === 'amour-perdu');
+  assert.ok(romanAdmin?.id, 'identifiant interne du roman');
+
+  const lien = await admin(`/api/admin/books/${romanAdmin.id}/author`, {
+    method: 'PATCH',
+    body: { userId: idAuteurV56 },
+  });
+  assert.equal(lien.status, 200, `reponse: ${JSON.stringify(lien.json)} auteur=${idAuteurV56}`);
+  assert.equal(lien.json.penName, 'Awa K.');
+
+  const commande = await reader('/api/me/purchases', {
+    method: 'POST',
+    body: { bookSlug: roman.slug, chapterNumber: 15, method: 'wave_link' },
+  });
+  assert.equal(commande.status, 201);
+  const reference = commande.json.order?.reference;
+  assert.ok(reference, 'référence de commande');
+  const commandes = await admin('/api/admin/orders');
+  const cmd = commandes.json.orders.find((o) => o.reference === reference);
+  assert.ok(cmd?.id, 'la commande est retrouvée dans la console');
+  const id = cmd.id;
+
+  const validation = await admin(`/api/admin/orders/${id}/validate`, { method: 'POST' });
+  assert.equal(validation.status, 200);
+
+  const parts = await admin('/api/admin/royalties');
+  assert.equal(parts.status, 200);
+  const ligne = parts.json.authors.find((a) => a.userId === idAuteurV56);
+  assert.ok(ligne, 'l auteur apparaît dans les parts');
+  assert.equal(ligne.gross, 300, 'montant encaissé');
+  assert.equal(ligne.due, 180, '60 % de 300 FCFA');
+  assert.equal(ligne.sales, 1);
+
+  const encore = await admin(`/api/admin/orders/${id}/validate`, { method: 'POST' });
+  assert.equal(encore.status, 409, 'une commande ne se valide pas deux fois');
+
+  const parts2 = await admin('/api/admin/royalties');
+  const ligne2 = parts2.json.authors.find((a) => a.userId === idAuteurV56);
+  assert.equal(ligne2.due, 180, 'la part n est pas créditée deux fois');
+});
+
+test('v56 — versement : le solde dû est soldé, jamais dépassé', async () => {
+  const trop = await admin(`/api/admin/authors/${idAuteurV56}/payout`, {
+    method: 'POST',
+    body: { amountXof: 999999, method: 'wave', reference: 'TEST-TROP' },
+  });
+  assert.equal(trop.status, 409, 'on ne verse pas plus que le solde dû');
+
+  const verse = await admin(`/api/admin/authors/${idAuteurV56}/payout`, {
+    method: 'POST',
+    body: { amountXof: 180, method: 'wave', reference: 'WAVE-TEST-001' },
+  });
+  assert.equal(verse.status, 200);
+  assert.equal(verse.json.reste, 0);
+
+  const parts = await admin('/api/admin/royalties');
+  const ligne = parts.json.authors.find((a) => a.userId === idAuteurV56);
+  assert.equal(ligne.due, 0, 'plus rien de dû');
+  assert.equal(ligne.paid, 180, 'versé');
+
+  const vide = await admin(`/api/admin/authors/${idAuteurV56}/payout`, {
+    method: 'POST',
+    body: { amountXof: 100, method: 'wave', reference: 'TEST-VIDE' },
+  });
+  assert.equal(vide.status, 409, 'on ne verse pas un auteur sans solde dû');
+});
+
+test('v56 — l auteur voit lui-même ses ventes et sa part', async () => {
+  const r = await reader('/api/me/royalties');
+  assert.equal(r.status, 200);
+  assert.equal(r.json.isAuthor, true);
+  assert.equal(r.json.sharePercent, 60, 'part par défaut');
+  assert.equal(r.json.totals.sales, 1);
+  assert.equal(r.json.totals.gross, 300);
+  assert.equal(r.json.totals.paid, 180);
+  assert.equal(r.json.totals.due, 0, 'la part a été versée au test précédent');
+
+  const anonyme = await anon('/api/me/royalties');
+  assert.equal(anonyme.status, 401, 'les ventes d un auteur ne sont pas publiques');
+});
